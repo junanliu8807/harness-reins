@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.1 — 2026-11-30
 
 - Reach a session from Telegram: `reins bridge telegram --token-file FILE --to SESSION` connects a bot, you pair
   your chat with a one-time `/pair` code, and what you send the bot reaches that session (starting it if it is
