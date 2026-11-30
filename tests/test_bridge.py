@@ -327,8 +327,8 @@ class MessageFlowTests(BridgeTestCase):
         (self.root / "a").mkdir()
         (self.root / "b").mkdir()
         first, second = self.root / "a" / "report.txt", self.root / "b" / "report.txt"
-        first.write_text("first\n", encoding="utf-8")
-        second.write_text("second\n", encoding="utf-8")
+        first.write_bytes(b"first\n")
+        second.write_bytes(b"second\n")
         code, _, err = self.reins(self.secretary, "send", "me@sec", "--subject", "Reports",
                                   "--attach", str(first), "--attach", str(second))
         self.assertEqual(code, 0, err)
