@@ -8,7 +8,7 @@
 <h3 align="center">Dispatch work to any agent and route the result back to the session that asked.</h3>
 
 <p align="center">
-  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/release-0.15.1-2a78d6" alt="Release 0.15.1"></a>
+  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/release-0.15.2-2a78d6" alt="Release 0.15.2"></a>
   <a href="https://www.npmjs.com/package/harness-reins"><img src="https://img.shields.io/badge/npm-harness--reins-2a78d6" alt="npm harness-reins"></a>
   <img src="https://img.shields.io/badge/python-%E2%89%A53.9-2a78d6" alt="Python ≥ 3.9">
   <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-2a78d6" alt="Linux, macOS, Windows">
@@ -395,7 +395,7 @@ reins link connect gpu1                  # once: pair with another machine over 
 reins send reviewer@gpu1 tester -m "main moved; please rebase"   # one message to each
 ```
 
-Works across Codex, Claude Code, Pi, DeepSeek Harness and Antigravity, on one machine or between paired machines. A Telegram bot can reach a session too: `reins bridge telegram --token-file FILE --to SESSION`.
+Works across Codex, Claude Code, Pi, DeepSeek Harness and Antigravity, on one machine or between paired machines. A Telegram bot can reach a session too: `reins bridge telegram --token-file FILE --to SESSION`, with photos and files both ways. Containers started from one image can join a main machine by themselves, each under its own name.
 → [Messages between sessions](docs/guides/messages.en.md)
 
 ### `tui` — every session in one terminal
@@ -499,6 +499,7 @@ Use `--service standalone --now` where user systemd is unavailable (e.g. AutoDL)
 - [x] Messages between machines, over SSH or a shared directory (0.15)
 - [x] Antigravity CLI support (0.15)
 - [x] Reach a session from Telegram, and let it report to you (0.15.1)
+- [x] Photos and files over Telegram; containers that join from an image (0.15.2)
 - [ ] Expert agents, and forking an expert's context from a checkpoint
 - [ ] Fan-in: one callback when a group of tasks finishes
 - [ ] More harnesses: Gemini CLI, OpenCode, and agents that speak ACP
