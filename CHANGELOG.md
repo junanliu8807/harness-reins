@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Reach a session from Telegram: `reins bridge telegram --token-file FILE --to SESSION` connects a bot, you pair
+  your chat with a one-time `/pair` code, and what you send the bot reaches that session (starting it if it is
+  closed) as a message from you; the session writes back with `reins send me@<bridge>` or `reins reply`. Works for
+  every harness, needs no harness channel feature, polls Telegram outbound only and listens on no port. One bot per
+  session; anyone but the paired chat is ignored. `reins bridge list` shows each bridge and why it does not get
+  through when it does not.
+- The messaging guide's security section had lost its heading in 0.15.0; it is back.
+
 ## 0.15.0 — 2026-11-28
 
 - Sessions on two machines can message each other: pair them once with `reins link connect HOST` (over SSH, run on

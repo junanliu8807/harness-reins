@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 from ..core import linkwire, results
 from ..core.messages import Refused
@@ -80,8 +80,9 @@ class _Status:
     """What `reins link list`, `reins status` and `reins send` report: when it last worked, and, while it does not,
     since when, why and what to do, per direction."""
 
-    def __init__(self, queue: Path, alias: str, where: str = "") -> None:
+    def __init__(self, queue: Path, alias: str, where: str = "", explain: Optional[Callable[[str, str], str]] = None) -> None:
         self.queue, self.alias, self.where = queue, alias, where or alias
+        self.explain = explain or diagnose
         self.guard = threading.Lock()
         self.record = dict(link.load_status(queue, alias))
         self.written = 0.0
@@ -103,7 +104,7 @@ class _Status:
             now = time.time()
             changed = self.record.get(f"{direction}_error") != text
             self.record[f"{direction}_error"] = text
-            self.record[f"{direction}_hint"] = diagnose(text, self.where)
+            self.record[f"{direction}_hint"] = self.explain(text, self.where)
             self.record.setdefault(f"{direction}_since", results.timestamp(now))
             self.record[f"{direction}_error_at"] = results.timestamp(now)
             if changed:
@@ -362,12 +363,12 @@ def problem(queue: Path, alias: str) -> Optional[str]:
 
 
 def problems(queue: Path) -> list[tuple[str, str]]:
-    """(alias, what is wrong) for each paired machine whose last move failed, for status and doctor."""
+    """(name, what is wrong) for each paired machine or bridge whose last move failed, for status and doctor."""
     found = []
-    for peer in link.peers(queue):
-        text = problem(queue, str(peer.get("alias")))
+    for name in [str(peer.get("alias")) for peer in link.peers(queue)] + [str(b.get("name")) for b in link.bridges(queue)]:
+        text = problem(queue, name)
         if text:
-            found.append((str(peer.get("alias")), text))
+            found.append((name, text))
     return found
 
 

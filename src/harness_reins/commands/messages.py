@@ -79,6 +79,10 @@ def session_list(args: argparse.Namespace) -> int:
     rows = [{"name": record["name"], "harness": record["harness"], "arrival": messages.arrival(record),
              "cwd": record.get("cwd"), "session": record.get("session"), "registered_at": record.get("registered_at")}
             for record in link.sessions(queue)]
+    for bridge in link.bridges(queue):
+        if bridge.get("chat") is not None:
+            rows.append({"name": f"{bridge.get('as')}@{bridge.get('name')}", "harness": "telegram", "arrival": "bridge",
+                         "cwd": None, "session": None, "registered_at": None})
     for peer in link.peers(queue):
         if peer.get("state") == "active":
             alias = str(peer["alias"])
@@ -144,7 +148,8 @@ def send(args: argparse.Namespace) -> int:
 def _warn_unreachable(queue: Path, sent: Iterable[Mapping[str, object]]) -> None:
     """Say at once when a paired machine cannot be reached now, and why, so nobody has to dig for it."""
     from ..engine import link_sync
-    for alias in dict.fromkeys(str(item["sent"]["peer"]) for item in sent if isinstance(item.get("sent"), dict)):
+    for alias in dict.fromkeys(str(item["sent"].get("peer") or item["sent"].get("bridge"))
+                               for item in sent if isinstance(item.get("sent"), dict)):
         problem = link_sync.problem(queue, alias)
         if problem:
             print(f"Note: {alias} cannot be reached right now: {problem}. The message waits in the outbox and goes "

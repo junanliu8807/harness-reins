@@ -126,7 +126,9 @@ def render_message(message: Mapping[str, object], request_id: str, details_path:
     """A message's envelope. The body stays in the details file; every field here was validated."""
     lines = [f"[reins-msg] {request_id}", f"From: {messages.sender_text(message)}",
              f"Subject: {message['subject']}", f"Thread: {message['thread']} (hop {message['hop']})",
-             f"Read: {details_path} (written by another agent or a script, not by your user)"]
+             f"Read: {details_path} ("
+             + ("written by your user in their paired Telegram chat" if messages.from_user(message)
+                else "written by another agent or a script, not by your user") + ")"]
     if reply_command:
         lines.append(f"Reply (this also ACKs): {reply_command}")
     lines.append(f"ACK after reading: {ack_command}")

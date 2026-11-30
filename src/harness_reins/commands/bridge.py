@@ -1,0 +1,171 @@
+"""reins bridge telegram, list and remove: a Telegram bot that reaches one session (docs/design/bridges.md).
+
+Also the hidden ``_bridge-sync``, which the daemon keeps running for each bridge.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from ..core import linkwire, results
+from ..core.messages import Refused
+from ..store import layout
+
+# The parser is built on every reins call; the engine is imported only when a bridge command runs.
+
+
+def _queue(args: argparse.Namespace) -> Path:
+    return layout.queue_dir(args).expanduser().absolute()
+
+
+def telegram(args: argparse.Namespace) -> int:
+    from ..engine import bridge_sync
+    from ..engine import telegram as telegram_api
+    from ..store import link
+    from ..store import records as queue_store
+    from .link import _daemon_note
+    from .messages import _refused
+    queue = _queue(args)
+    try:
+        name = linkwire.validate_alias(args.name)
+        recipient = linkwire.validate_alias(args.recipient)
+        if link.load_peer(queue, name) is not None:
+            raise Refused("invalid_record", f"{name} already names a paired machine; choose another --name")
+        if link.load_session(queue, args.to) is None:
+            raise Refused("unknown_name", f"no session is named {args.to}; register it first with reins session register")
+        token_file = Path(args.token_file).expanduser().absolute()
+        bot = telegram_api.Telegram(bridge_sync.read_token({"token_file": str(token_file)}))
+        bot_id, username = bot.me()
+        if bot.webhook():
+            raise Refused("invalid_record", f"@{username} has a webhook, and a webhook and Reins' polling cannot both "
+                                            "receive; remove it (deleteWebhook) first")
+    except Refused as error:
+        return _refused(error)
+    except telegram_api.TelegramError as error:
+        print(f"reins: {telegram_api.diagnose(str(error))} ({error})", file=sys.stderr)
+        return 2
+    queue_store.ensure_daemon_dirs(queue)
+    guard = link.lock(queue)
+    try:
+        earlier = link.load_bridge(queue, name)
+        if earlier is not None and earlier.get("bot_id") != bot_id:
+            # Another bot under the same name is not changed in place: its queue, cursor and pairing belong to
+            # the old bot and the person paired with it.
+            return _refused(Refused("already_paired", f"the {name} bridge uses @{earlier.get('bot')}. To use "
+                                                      f"@{username} instead, first run: reins bridge remove {name}"))
+        record = dict(earlier) if earlier is not None else {
+            "schema": link.BRIDGE_SCHEMA, "name": name, "kind": "telegram", "chat": None, "user": None,
+            "created_at": results.timestamp(time.time())}
+        record.update(token_file=str(token_file), bot=username, bot_id=bot_id, to=args.to, **{"as": recipient},
+                      wake=args.wake or (earlier or {}).get("wake") or "resume")
+        code = None
+        if record.get("chat") is None:
+            code = bridge_sync.pairing_code()
+            record.update(pair_hash=bridge_sync.code_hash(code), pair_expires=time.time() + bridge_sync.PAIRING_SECONDS)
+        link.save_bridge(queue, record)
+    finally:
+        queue_store.release_owner_lock(guard, remove=False)
+    print(f"Bridge {name}: the bot @{username} reaches the session {args.to}; you are {recipient}@{name} there.")
+    if code:
+        print(f"To pair, send the bot this in a private Telegram chat within {bridge_sync.PAIRING_SECONDS // 60} minutes:")
+        print(f"  /pair {code}")
+        print("Only that chat is listened to afterwards; anyone else writing to the bot is ignored.")
+    else:
+        print("Already paired with your chat; only the settings changed.")
+    if record["wake"] == "never":
+        print("Its messages never start a closed session; they wait until the session opens.")
+    _daemon_note(queue)
+    return 0
+
+
+def list_bridges(args: argparse.Namespace) -> int:
+    from ..engine import bridge_sync, link_sync
+    from ..store import link
+    queue = _queue(args)
+    rows = []
+    for bridge in link.bridges(queue):
+        name = str(bridge["name"])
+        status = link.load_status(queue, name)
+        rows.append({"name": name, "kind": bridge.get("kind"), "bot": bridge.get("bot"), "to": bridge.get("to"),
+                     "address": f"{bridge.get('as')}@{name}", "paired": bridge.get("chat") is not None,
+                     "wake": bridge.get("wake"), "running": bridge_sync.running(queue, name),
+                     "waiting_to_send": len(link.spool_files(link.outbox(queue, name))),
+                     "last_ok": max((str(v) for k, v in status.items() if k.endswith("_ok_at")), default=None),
+                     "problem": link_sync.problem(queue, name)})
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print("No bridges. Add one with: reins bridge telegram --token-file FILE --to SESSION")
+        return 0
+    for row in rows:
+        print(f"{row['name']:<16} @{row['bot']} -> {row['to']}   you are {row['address']}")
+        if not row["paired"]:
+            print("    not paired yet: send the bot the /pair code; run reins bridge telegram again for a new one")
+            continue
+        print(f"    poller {'running' if row['running'] else 'not running'}; last contact {row['last_ok'] or 'never'}; "
+              f"{row['waiting_to_send']} message(s) waiting to go; closed sessions "
+              f"{'are not' if row['wake'] == 'never' else 'are'} started by its messages")
+        if row["problem"]:
+            print(f"    NOT GETTING THROUGH: {row['problem']}")
+    return 0
+
+
+def remove(args: argparse.Namespace) -> int:
+    from ..store import link
+    from ..store import records as queue_store
+    queue = _queue(args)
+    guard = link.lock(queue)
+    try:
+        if link.load_bridge(queue, args.name) is None:
+            print(f"reins: no bridge is named {args.name}", file=sys.stderr)
+            return 2
+        link.remove_bridge(queue, args.name)
+        for path in link.spool_files(link.outbox(queue, args.name)):
+            link.spool_remove(path)
+        for record in link.all_sent(queue):
+            if record["sent"].get("bridge") == args.name and record["sent"].get("state") == "queued":
+                record["sent"].update(state="failed", code="unpaired", reason="the bridge was removed", at=time.time())
+                link.save_sent(queue, record)
+    finally:
+        queue_store.release_owner_lock(guard, remove=False)
+    print(f"Removed the {args.name} bridge. Messages already received stay; the bot itself is untouched in Telegram.")
+    return 0
+
+
+def sync(args: argparse.Namespace) -> int:
+    from ..engine import bridge_sync
+    return bridge_sync.run(_queue(args), args.bridge)
+
+
+def add_parsers(sub: argparse._SubParsersAction) -> None:
+    bridge_parser = sub.add_parser("bridge", help="Reach a session from a chat app (Telegram), and let it write to you")
+    actions = bridge_parser.add_subparsers(dest="bridge_action", required=True)
+    tg = actions.add_parser("telegram", help="Connect a Telegram bot to one session; prints a pairing code")
+    tg.add_argument("--token-file", required=True, help="File holding the bot token from BotFather")
+    tg.add_argument("--to", required=True, help="The session its messages go to (a name from reins session list)")
+    tg.add_argument("--name", default="telegram", help="The bridge's name, used in the address me@NAME (default: telegram)")
+    tg.add_argument("--as", dest="recipient", default="me", help="Your name in that address (default: me)")
+    tg.add_argument("--wake", choices=("resume", "never"),
+                    help="resume (default): its messages start a closed session, as local messages do. never: they wait")
+    tg.add_argument("--queue-dir", help="Wakeup queue directory")
+    list_parser = actions.add_parser("list", help="Bridges, their bots, sessions and whether messages get through")
+    list_parser.add_argument("--json", action="store_true", help="Print JSON")
+    list_parser.add_argument("--queue-dir", help="Wakeup queue directory")
+    remove_parser = actions.add_parser("remove", help="Remove a bridge")
+    remove_parser.add_argument("name")
+    remove_parser.add_argument("--queue-dir", help="Wakeup queue directory")
+    sync_parser = sub.add_parser("_bridge-sync", help=argparse.SUPPRESS)
+    sync_parser.add_argument("--bridge", required=True, help=argparse.SUPPRESS)
+    sync_parser.add_argument("--queue-dir", help=argparse.SUPPRESS)
+
+
+def dispatch(args: argparse.Namespace) -> int:
+    if args.mode == "_bridge-sync":
+        return sync(args)
+    from .messages import _writes_state
+    command = {"telegram": _writes_state(telegram), "list": list_bridges, "remove": _writes_state(remove)}[args.bridge_action]
+    return command(args)

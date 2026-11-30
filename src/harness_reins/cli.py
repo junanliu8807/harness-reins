@@ -532,6 +532,8 @@ def main() -> int:
 
     from .commands import link as link_commands
     link_commands.add_parsers(sub)
+    from .commands import bridge as bridge_commands
+    bridge_commands.add_parsers(sub)
 
     ack_parser = sub.add_parser("ack", help="Mark a daemon callback as successfully received")
     ack_parser.add_argument("--queue-dir", help="Wakeup queue directory")
@@ -657,6 +659,9 @@ def main() -> int:
         forwarded = canonical.forward(sys.argv[1:])
         if forwarded is not None:
             return forwarded
+    if args.mode in ("bridge", "_bridge-sync"):
+        from .commands import bridge as bridge_commands
+        return bridge_commands.dispatch(args)
     if args.mode in ("link", "_link-box", "_link-sync"):
         from .commands import link as link_commands
         return link_commands.dispatch(args)

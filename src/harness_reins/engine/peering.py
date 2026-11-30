@@ -40,7 +40,7 @@ def _free_alias(queue: Path, wanted: str, node: Optional[str]) -> str:
     candidate, count = alias, 1
     while True:
         holder = link.load_peer(queue, candidate)
-        if holder is None or (node is not None and holder.get("node") == node):
+        if link.load_bridge(queue, candidate) is None and (holder is None or (node is not None and holder.get("node") == node)):
             return candidate
         count += 1
         suffix = f"-{count}"

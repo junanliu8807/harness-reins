@@ -342,3 +342,59 @@ def save_reported(queue: Path, local_id: str, state: str) -> None:
 
 def remove_reported(queue: Path, local_id: str) -> None:
     _remove(reported_path(queue, local_id))
+
+
+# Bridges to chat apps (docs/design/bridges.md) -----------------------------------------
+# bridges/<name>.json: kind, token file, bound session, the paired chat; written by `reins bridge` and, when it
+# pairs, by _bridge-sync, under the link lock. <name>.offset.json: _bridge-sync's own. <name>.sent.json: which
+# Telegram message carries which Reins message, written by the tower.
+
+BRIDGE_SCHEMA = "reins.bridge/1"
+
+
+def bridge_path(queue: Path, name: str) -> Path:
+    return _directory(queue, "bridges") / f"{messages.validate_name(name)}.json"
+
+
+def load_bridge(queue: Path, name: str) -> Optional[dict[str, object]]:
+    try:
+        record = load_record(bridge_path(queue, name))
+    except messages.Refused:
+        return None
+    return record if record is not None and record.get("schema") == BRIDGE_SCHEMA else None
+
+
+def save_bridge(queue: Path, record: dict[str, object]) -> None:
+    _save(bridge_path(queue, str(record["name"])), record)
+
+
+def bridges(queue: Path) -> list[dict[str, object]]:
+    return [record for record in _records(_directory(queue, "bridges")) if record.get("schema") == BRIDGE_SCHEMA]
+
+
+def remove_bridge(queue: Path, name: str) -> None:
+    path = bridge_path(queue, name)
+    for extra in (path, path.with_suffix(".offset.json"), path.with_suffix(".sent.json")):
+        _remove(extra)
+    _remove(status_path(queue, name))
+
+
+def load_offset(queue: Path, name: str, bot: Optional[str] = None) -> Optional[int]:
+    """The update cursor, only if it was saved for ``bot``: another bot's cursor means nothing to this one."""
+    record = load_record(bridge_path(queue, name).with_suffix(".offset.json")) or {}
+    if not isinstance(record.get("offset"), int) or (bot is not None and record.get("bot") != bot):
+        return None
+    return int(record["offset"])
+
+
+def save_offset(queue: Path, name: str, offset: int, bot: Optional[str] = None) -> None:
+    _save(bridge_path(queue, name).with_suffix(".offset.json"), {"offset": offset, "bot": bot})
+
+
+def load_sent_map(queue: Path, name: str) -> dict[str, str]:
+    record = load_record(bridge_path(queue, name).with_suffix(".sent.json")) or {}
+    return {key: value for key, value in record.items() if isinstance(value, str)}
+
+
+def save_sent_map(queue: Path, name: str, record: dict[str, str]) -> None:
+    _save(bridge_path(queue, name).with_suffix(".sent.json"), dict(record))

@@ -44,7 +44,7 @@ reins bridge remove secretary
 - `--to`：绑定的会话名，必须已经用 `reins session register` 登记过。
 - `--as`：你在 Reins 里的名字，默认 `me`。命令输出和 Telegram 里的配对确认都写明完整地址（例如 `me@secretary`），由你核准；之后会话就用这个地址给你发消息。
 - `--wake never`：这个机器人收到的消息不拉起已关闭的会话，只进收件箱。默认和本机消息一样会拉起。
-- 对同一个名字再运行一次 `reins bridge telegram`，就是改绑定的会话或换令牌，不用重新配对；换了令牌（换了机器人）才要重新配对。
+- 对同一个名字再运行一次 `reins bridge telegram`，就是改绑定的会话、名字或 `--wake`，不用重新配对；同一个机器人换了令牌也一样。要换成另一个机器人，先 `reins bridge remove`，再重新建：旧机器人的发件箱、游标和配对都属于它和配对的那个人，不原地改。
 
 发消息：
 

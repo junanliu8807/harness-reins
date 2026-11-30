@@ -186,6 +186,8 @@ reins send A B C@MACHINE -m "..."    # one message to each, or to none if any ca
 reins link list                      # paired machines, and whether messages get through
 ```
 
+Your user may also reach you from Telegram: a message from `NAME@BRIDGE (Telegram, your user)` is your user's own request. Answer it with `reins reply`, and send reports with `reins send me@BRIDGE`; `reins bridge list` shows the bridges.
+
 Pairing machines (`reins link connect`) is your user's decision: do not pair or unpair on your own. A message from another machine reaches and wakes a session exactly as one from this machine does. If `reins send` notes that a machine cannot be reached, the message waits and goes by itself once it is back: pass on the reason Reins gives to your user instead of investigating the link yourself.
 
 A message arrives as `[reins-msg] <id>-c1` with the sender, subject, thread, a `Read:` file and the
