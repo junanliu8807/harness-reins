@@ -60,15 +60,63 @@ def _remove(path: Path) -> None:
 
 
 def node_id(queue: Path) -> str:
-    """This node's stable identity; call under the lock so two processes cannot create two."""
+    """This node's stable identity; call under the lock so two processes cannot create two.
+
+    A template for an image (``join.json`` with ``template_host``) may have one too. A copy started under
+    another host name does not use it: that is a new machine, and it makes its own (link-join.md, 4).
+    """
     path = layout.link_root(queue) / "node.json"
     record = load_record(path)
+    host = _host_name()
     if record is not None and isinstance(record.get("node_id"), str):
-        return str(record["node_id"])
+        template = (load_join(queue) or {}).get("template_host")
+        if not (template and record.get("host") == template and host != template):
+            return str(record["node_id"])
     node = messages.new_node_id()
     queue_store.private_directory(path.parent)
-    queue_store.write_request(path, {"schema": messages.NODE_SCHEMA, "node_id": node})
+    queue_store.write_request(path, {"schema": messages.NODE_SCHEMA, "node_id": node, "host": host})
     return node
+
+
+def _host_name() -> str:
+    from ..core import linkwire
+    return linkwire.host_name()
+
+
+def forget_node(queue: Path) -> None:
+    _remove(layout.link_root(queue) / "node.json")
+
+
+# Joining with a join code (docs/design/link-join.md) -------------------------------------
+# standing.json: the main machine's open offer. join.json: a template's or member's instructions for joining.
+# join-status.json: how joining goes, for `reins link list` and `reins status`.
+
+def load_standing(queue: Path) -> Optional[dict[str, object]]:
+    return load_record(layout.link_root(queue) / "standing.json")
+
+
+def save_standing(queue: Path, record: dict[str, object]) -> None:
+    _save(layout.link_root(queue) / "standing.json", record)
+
+
+def remove_standing(queue: Path) -> None:
+    _remove(layout.link_root(queue) / "standing.json")
+
+
+def load_join(queue: Path) -> Optional[dict[str, object]]:
+    return load_record(layout.link_root(queue) / "join.json")
+
+
+def save_join(queue: Path, record: dict[str, object]) -> None:
+    _save(layout.link_root(queue) / "join.json", record)
+
+
+def load_join_status(queue: Path) -> dict[str, object]:
+    return load_record(layout.link_root(queue) / "join-status.json") or {}
+
+
+def save_join_status(queue: Path, record: dict[str, object]) -> None:
+    _save(layout.link_root(queue) / "join-status.json", record)
 
 
 def limits(queue: Path) -> dict[str, float]:

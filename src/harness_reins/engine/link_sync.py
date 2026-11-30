@@ -29,7 +29,7 @@ from ..core.messages import Refused
 from ..runtime import worker_command
 from ..store import link
 from ..store import records as queue_store
-from . import mailbox, peering
+from . import joining, mailbox, peering
 
 BATCH = 50              # files per round trip
 BATCH_BYTES = 8 * 1024 * 1024  # bytes of files one put batch carries
@@ -369,6 +369,9 @@ def problems(queue: Path) -> list[tuple[str, str]]:
         text = problem(queue, name)
         if text:
             found.append((name, text))
+    joining_problem = joining.problem(queue)  # docs/design/link-join.md, 7
+    if joining_problem:
+        found.append(("joining", joining_problem))
     return found
 
 

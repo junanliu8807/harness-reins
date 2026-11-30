@@ -28,7 +28,7 @@ from ..harness.claude.adapter import CLAUDE_PERMISSION_MODE_ENV
 from ..harness.pi import channel as pi_channel
 from ..store import layout, link
 from ..store import records as queue_store
-from . import dispatch, goals, native_queue, peering, recovery, resume_environment, routes
+from . import dispatch, goals, joining, native_queue, peering, recovery, resume_environment, routes
 from . import tasks as managed_tasks
 
 EXPIRED_NOTE = "message expired before it was read"
@@ -735,6 +735,8 @@ def import_inbound(queue: Path) -> None:
                     _import_names(queue, peer, body)
                 elif kind == "bye":
                     bye = True
+                elif kind == "welcome":
+                    joining.welcomed(queue, alias, body)
             except (rules.Refused, KeyError, TypeError, ValueError) as exc:
                 link.spool_write(link.quarantine(queue, alias), path.name, data)
                 guard = link.lock(queue)

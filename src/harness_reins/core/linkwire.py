@@ -22,17 +22,20 @@ PEER_SCHEMA = "reins.peer/1"
 PROTOCOLS = (1,)
 FEATURES = ("message", "receipt", "names")
 FILE_LIMIT = 1024 * 1024  # bytes, for one file in a mailbox
-KINDS = ("message", "receipt", "names", "bye")
+KINDS = ("message", "receipt", "names", "bye", "welcome")
 HELLO_KINDS = ("hello", "welcome", "accept")
 WAKE_MODES = ("never", "resume")
 CODE_PREFIX = "reins-pair"
+JOIN_PREFIX = "reins-join"  # a code many machines may join with (docs/design/link-join.md)
+DEFAULT_RULE = "node-{n}"
 
 _PAIR_ID = re.compile(r"p-[0-9a-f]{16}")
+_JOIN_ID = re.compile(r"j-[0-9a-f]{16}")
 _NODE_ID = re.compile(r"n-[0-9a-f]{16}")
 _KEY = re.compile(r"[0-9a-f]{64}")
 _BOX = re.compile(r"to-n-[0-9a-f]{16}")
-# m-<message id>, r-<message id>-<state>-<ms>, n-<ms>, b-<ms>; the receiver checks it again after reading.
-_FILE_NAME = re.compile(r"(?:m-[0-9a-f]{16}|r-m-[0-9a-f]{16}-[a-z]{1,16}-[0-9]{1,16}|[nb]-[0-9]{1,16})\.json")
+# m-<message id>, r-<message id>-<state>-<ms>, n-<ms>, b-<ms>, w-<ms>; the receiver checks it again after reading.
+_FILE_NAME = re.compile(r"(?:m-[0-9a-f]{16}|r-m-[0-9a-f]{16}-[a-z]{1,16}-[0-9]{1,16}|[nbw]-[0-9]{1,16})\.json")
 
 # A receipt may only move a sent message forward. Same-rank states replace each other by the receiver's time.
 RANK = {"queued": 0, "forwarded": 1, "published": 2, "failed": 2, "unknown": 2,
@@ -93,8 +96,12 @@ def alias_from(text: str) -> str:
     return alias or "peer"
 
 
+def host_name() -> str:
+    return socket.gethostname()
+
+
 def own_alias() -> str:
-    return alias_from(socket.gethostname() or "peer")
+    return alias_from(host_name() or "peer")
 
 
 def parse_address(address: str) -> tuple[str, Optional[str]]:
@@ -197,6 +204,51 @@ def parse_pair_code(code: str) -> tuple[str, str]:
     if prefix != CODE_PREFIX or not is_pair_id(pair) or not is_key(key):
         raise Refused("invalid_record", "that is not a pairing code; copy the whole line `reins link connect --dir` printed")
     return pair, key
+
+
+def new_join_id() -> str:
+    return f"j-{secrets.token_hex(8)}"
+
+
+def is_join_id(value: object) -> bool:
+    return isinstance(value, str) and _JOIN_ID.fullmatch(value) is not None
+
+
+def join_code(join: str, key: str) -> str:
+    return f"{JOIN_PREFIX}:{join}:{key}"
+
+
+def parse_join_code(code: str) -> tuple[str, str]:
+    prefix, _, rest = code.strip().partition(":")
+    join, _, key = rest.partition(":")
+    if prefix != JOIN_PREFIX or not is_join_id(join) or not is_key(key):
+        raise Refused("invalid_record", "that is not a join code; copy the whole `reins-join:...` that "
+                                        "`reins link connect --dir DIR --standing` printed")
+    return join, key
+
+
+def pair_key(join_key: str, pair: str) -> str:
+    """The key of one pairing made with a join code: every holder of the code can work it out (link-join.md, 8)."""
+    return hmac.new(bytes.fromhex(join_key), f"pair:{pair}".encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def check_rule(rule: str) -> str:
+    """A naming rule such as ``gpu-{n}``: what it gives must be a machine name; ``{n}`` and ``{host}`` only."""
+    rule = rule.strip()
+    if re.search(r"\{(?!n\}|host\})[^}]*\}", rule) or rule.count("{n}") > 1:
+        raise Refused("invalid_record", f"{rule!r}: a naming rule may hold {{n}} once and {{host}}, nothing else in braces")
+    validate_alias(rule.replace("{host}", "h").replace("{n}", "9999"))  # room for the numbers it will give
+    return rule
+
+
+def fill_host(rule: str) -> str:
+    """``rule`` with ``{host}`` filled in, cut so the name still fits when the main machine numbers it."""
+    rule = check_rule(rule)
+    if "{host}" not in rule:
+        return rule
+    room = 32 - len(rule.replace("{host}", "").replace("{n}", "9999"))
+    host = own_alias()[:max(room, 1)].strip("-_") or "h"
+    return check_rule(rule.replace("{host}", host))
 
 
 def local_root(node: str, message_id: str) -> str:

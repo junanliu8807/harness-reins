@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Join from an image: `reins link connect --dir DIR --standing` on a main machine hands out a join code; run
+  `reins link connect --dir DIR --code CODE --on-start --as 'gpu-{n}'` in a container and commit it. Every copy of
+  that image pairs with the main machine by itself when it starts and gets the next name (`gpu-1`, `gpu-2`; the
+  default rule is `node-{n}`), each with its own identity; a restart or a volume keeps the name. `REINS_NODE_NAME`,
+  `REINS_LINK_CODE` and `REINS_LINK_DIR` change the name, the code and the directory's path at start. `reins link
+  list` says how joining goes and why not when it does not. Copies message the main machine, not each other.
+
 ## 0.15.1 — 2026-11-30
 
 - Reach a session from Telegram: `reins bridge telegram --token-file FILE --to SESSION` connects a bot, you pair
