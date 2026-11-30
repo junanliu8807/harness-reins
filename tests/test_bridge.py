@@ -26,6 +26,7 @@ CHAT, USER = 1001, 2002
 class FakeTelegram:
     def __init__(self):
         self.updates, self.sent, self.calls = [], [], []
+        self.files = {}          # file_id -> (path, bytes, size reported by getFile)
         self.error = {}          # method -> (status, description)
         self.webhook = ""
         self.next_update, self.next_message = 1, 500
@@ -35,9 +36,27 @@ class FakeTelegram:
             def log_message(self, *args):
                 pass
 
+            def do_GET(self):
+                prefix = f"/file/bot{TOKEN}/"
+                entry = next((data for path, data, _ in fake.files.values() if self.path == prefix + path), None)
+                if entry is None:
+                    return self.answer(404, {"ok": False})
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(entry)))
+                self.end_headers()
+                self.wfile.write(entry)
+
             def do_POST(self):
                 _, bot, method = self.path.split("/", 2)
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.headers.get("Content-Type", "").startswith("multipart/form-data"):
+                    body = {"multipart": raw}
+                    for name in ("chat_id", "caption", "reply_parameters"):
+                        marker = f'name="{name}"\r\n\r\n'.encode()
+                        if marker in raw:
+                            body[name] = raw.split(marker, 1)[1].split(b"\r\n", 1)[0].decode()
+                else:
+                    body = json.loads(raw or b"{}")
                 fake.calls.append((method, body))
                 if bot != f"bot{TOKEN}":
                     return self.answer(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
@@ -51,9 +70,13 @@ class FakeTelegram:
                 if method == "getUpdates":
                     offset = body.get("offset") or 0
                     return self.answer(200, {"ok": True, "result": [u for u in fake.updates if u["update_id"] >= offset]})
-                if method == "sendMessage":
+                if method == "getFile":
+                    path, _, size = fake.files[body["file_id"]]
+                    return self.answer(200, {"ok": True, "result": {"file_path": path, "file_size": size}})
+                if method in ("sendMessage", "sendPhoto", "sendDocument"):
                     fake.next_message += 1
-                    fake.sent.append(dict(body, message_id=fake.next_message))
+                    fake.sent.append(dict(body, method=method, message_id=fake.next_message,
+                                          text=body.get("text", body.get("caption", ""))))
                     return self.answer(200, {"ok": True, "result": {"message_id": fake.next_message}})
                 return self.answer(404, {"ok": False, "error_code": 404, "description": "Not Found"})
 
@@ -69,13 +92,24 @@ class FakeTelegram:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
-    def push(self, text=None, *, chat=CHAT, user=USER, kind="private", reply_to=None, photo=False):
+    def push(self, text=None, *, chat=CHAT, user=USER, kind="private", reply_to=None, photo=False, caption=None,
+             document=None, data=b"\x89PNG fake image", size=None, sticker=False):
         message = {"message_id": 900 + self.next_update, "date": int(time.time()),
                    "chat": {"id": chat, "type": kind}, "from": {"id": user, "is_bot": False}}
         if text is not None:
             message["text"] = text
-        if photo:
-            message["photo"] = [{"file_id": "x"}]
+        if photo or document:
+            file_id = f"f{self.next_update}"
+            self.files[file_id] = (f"files/{file_id}", data, len(data) if size is None else size)
+            entry = {"file_id": file_id, "file_size": len(data) if size is None else size}
+            if photo:
+                message["photo"] = [{"file_id": "small", "file_size": 1}, entry]
+            else:
+                message["document"] = dict(entry, file_name=document)
+        if caption is not None:
+            message["caption"] = caption
+        if sticker:
+            message["sticker"] = {"file_id": "s"}
         if reply_to is not None:
             message["reply_to_message"] = {"message_id": reply_to}
         self.updates.append({"update_id": self.next_update, "message": message})
@@ -213,11 +247,123 @@ class MessageFlowTests(BridgeTestCase):
             messages.import_bridges(self.queue)
         self.assertEqual([m["body"] for m in link.all_messages(self.queue)], ["once only"])
 
-    def test_non_text_gets_a_short_answer(self):
-        self.fake.push(photo=True)
+    def test_a_kind_not_passed_on_gets_a_short_answer(self):
+        self.fake.push(sticker=True)
         self.sync()
         self.assertEqual(link.all_messages(self.queue), [])
-        self.assertEqual(self.fake.sent[-1]["text"], bridge_sync.TEXT_ONLY)
+        self.assertEqual(self.fake.sent[-1]["text"], bridge_sync.UNSUPPORTED)
+
+    def test_a_photo_and_a_file_arrive_as_paths_the_session_can_read(self):
+        self.fake.push(photo=True, data=b"\x89PNG the chart")
+        self.fake.push(document="../../notes .md", caption="read this", data=b"# notes")
+        self.sync()
+        photo, document = sorted(link.all_messages(self.queue), key=lambda m: m["created_at"])
+        self.assertEqual(photo["body"], "[photo: photo.jpg]")
+        self.assertEqual(Path(photo["refs"][0]["path"]).read_bytes(), b"\x89PNG the chart")
+        self.assertEqual(document["body"], "read this")
+        saved = Path(document["refs"][0]["path"])
+        self.assertEqual(saved.read_bytes(), b"# notes")
+        self.assertTrue(saved.resolve().is_relative_to(link.attachments_dir(self.queue, "sec").resolve()))
+        self.assertEqual(saved.name, "notes .md")
+        if os.name != "nt":
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        details = Path(json.loads(layout.request_path(self.queue, "pending", document["local"]["callback"])
+                                  .read_text())["prompt_details_path"]).read_text(encoding="utf-8")
+        self.assertIn(f"Reference: path {saved}", details)
+        self.assertIn("files your user sent", details)
+
+    def test_a_file_over_the_bot_limit_is_answered_not_fetched(self):
+        self.fake.push(document="big.zip", size=telegram.DOWNLOAD_LIMIT + 1)
+        self.sync()
+        self.assertEqual(link.all_messages(self.queue), [])
+        self.assertEqual(self.fake.sent[-1]["text"], bridge_sync.TOO_BIG)
+
+    def test_the_session_sends_photos_and_files(self):
+        image, notes = self.root / "loss.png", self.root / "run.log"
+        image.write_bytes(b"\x89PNG loss curve")
+        notes.write_text("epoch 1\n", encoding="utf-8")
+        code, out, err = self.reins(self.secretary, "send", "me@sec", "--json", "-m", "today's curve",
+                                    "--attach", str(image), "--attach", str(notes))
+        self.assertEqual(code, 0, err)
+        item = json.loads(out)
+        image.write_bytes(b"changed later")  # what goes out is what was named at send time
+        self.sync()
+        photo, document = self.fake.sent[-2:]
+        self.assertEqual((photo["method"], photo["caption"]), ("sendPhoto", "today's curve"))
+        self.assertIn(b"\x89PNG loss curve", photo["multipart"])
+        self.assertEqual(document["method"], "sendDocument")
+        self.assertNotIn("caption", document)
+        self.assertEqual(link.load_sent(self.queue, item["id"])["sent"]["state"], "published")
+
+    def test_a_long_text_goes_before_the_files(self):
+        image = self.root / "a.png"
+        image.write_bytes(b"\x89PNG")
+        self.assertEqual(self.reins(self.secretary, "send", "me@sec", "-m", "x" * 2000, "--attach", str(image))[0], 0)
+        self.sync()
+        text, photo = self.fake.sent[-2:]
+        self.assertEqual((text["method"], len(text["text"])), ("sendMessage", 2000))
+        self.assertNotIn("caption", photo)
+
+    def test_a_retry_after_a_failure_halfway_sends_only_the_rest(self):
+        image, notes = self.root / "a.png", self.root / "b.log"
+        image.write_bytes(b"\x89PNG")
+        notes.write_text("log\n", encoding="utf-8")
+        code, out, err = self.reins(self.secretary, "send", "me@sec", "--json", "-m", "both",
+                                    "--attach", str(image), "--attach", str(notes))
+        self.assertEqual(code, 0, err)
+        item = json.loads(out)
+        self.fake.error["sendDocument"] = (500, "Internal Server Error")
+        bot = telegram.Telegram(TOKEN)
+        with self.assertRaises(telegram.TelegramError):
+            bridge_sync.send_once(self.queue, "sec", bot, BOT)
+        del self.fake.error["sendDocument"]
+        self.sync()
+        uploads = [entry["method"] for entry in self.fake.sent if entry["method"] != "sendMessage"]
+        self.assertEqual(uploads, ["sendPhoto", "sendDocument"])  # the photo that went is not sent again
+        sent = link.load_sent(self.queue, item["id"])["sent"]
+        self.assertEqual(sent["state"], "published")
+
+    def test_files_of_one_name_both_go_and_a_subject_is_their_caption(self):
+        (self.root / "a").mkdir()
+        (self.root / "b").mkdir()
+        first, second = self.root / "a" / "report.txt", self.root / "b" / "report.txt"
+        first.write_text("first\n", encoding="utf-8")
+        second.write_text("second\n", encoding="utf-8")
+        code, _, err = self.reins(self.secretary, "send", "me@sec", "--subject", "Reports",
+                                  "--attach", str(first), "--attach", str(second))
+        self.assertEqual(code, 0, err)
+        self.sync()
+        one, two = self.fake.sent[-2:]
+        self.assertEqual(one["caption"], "Reports")
+        self.assertIn(b"first\n", one["multipart"])
+        self.assertIn(b"second\n", two["multipart"])
+
+    def test_a_long_file_name_is_cut_to_fit_and_keeps_its_extension(self):
+        self.fake.push(document="长" * 150 + ".pdf", data=b"%PDF-1.7")
+        self.sync()
+        [message] = link.all_messages(self.queue)
+        saved = Path(message["refs"][0]["path"])
+        self.assertEqual(saved.read_bytes(), b"%PDF-1.7")
+        self.assertTrue(saved.name.endswith(".pdf"))
+        self.assertLessEqual(len(saved.name.encode("utf-8")), 200)
+
+    def test_attachments_go_only_to_a_bridge_and_are_checked_first(self):
+        image = self.root / "a.png"
+        image.write_bytes(b"\x89PNG")
+        code, _, err = self.reins(self.secretary, "send", "secretary", "-m", "x", "--attach", str(image))
+        self.assertEqual(code, 2)
+        self.assertIn("--attach reaches only a chat app bridge", err)
+        code, _, err = self.reins(self.secretary, "send", "me@sec", "--attach", str(self.root / "missing.png"))
+        self.assertEqual(code, 2)
+        self.assertIn("is not a file", err)
+        self.assertEqual(link.all_sent(self.queue), [])
+
+    def test_old_attachments_go_with_their_messages(self):
+        self.fake.push(photo=True)
+        self.sync()
+        folder = Path(link.all_messages(self.queue)[0]["refs"][0]["path"]).parent
+        messages.maintain(self.queue, now=time.time() + 400 * 86400)
+        self.assertFalse(folder.exists())
 
     def test_wrong_recipient_and_unpaired_are_refused(self):
         code, _, err = self.reins(self.secretary, "send", "boss@sec", "-m", "x")

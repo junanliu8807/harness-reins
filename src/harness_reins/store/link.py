@@ -398,3 +398,8 @@ def load_sent_map(queue: Path, name: str) -> dict[str, str]:
 
 def save_sent_map(queue: Path, name: str, record: dict[str, str]) -> None:
     _save(bridge_path(queue, name).with_suffix(".sent.json"), dict(record))
+
+
+def attachments_dir(queue: Path, bridge: str) -> Path:
+    """Where a bridge keeps files: what the paired chat sent, and copies of what a session sends it."""
+    return _directory(queue, "attachments") / messages.validate_name(bridge)

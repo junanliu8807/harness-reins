@@ -494,6 +494,9 @@ def main() -> int:
         message_parser.add_argument("--message-file", help="Read the message text from this file, or - for stdin")
         message_parser.add_argument("--subject", help="One line; default: the text's first line")
         message_parser.add_argument("--ref", action="append", help="git:REPO:REF or path:PATH; repeatable")
+        message_parser.add_argument("--attach", action="append", metavar="FILE",
+                                    help="A photo or file to send to a chat app bridge (me@BRIDGE), up to 50 MB; "
+                                         "repeatable")
         message_parser.add_argument("--wake", choices=("never", "resume"),
                                     help="resume: a session with nothing listening is resumed headless, which costs "
                                          "model usage (default for Claude Code and Pi). never: nothing is started, a "

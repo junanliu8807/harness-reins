@@ -128,11 +128,13 @@ def send(args: argparse.Namespace) -> int:
     queue = _queue(args)
     try:
         body = _body(args)
-        if not body and not args.subject:
-            raise rules.Refused("invalid_record", "nothing to send: pass --message, --message-file or --subject")
+        attach = getattr(args, "attach", None) or []
+        if not body and not args.subject and not attach:
+            raise rules.Refused("invalid_record", "nothing to send: pass --message, --message-file, --subject or --attach")
         names = args.name if isinstance(args.name, list) else [args.name]
         sent = messages.send_many(queue, args, names, subject=args.subject, body=body or "",
-                                  refs=[rules.parse_ref(ref) for ref in args.ref or []], wake=args.wake)
+                                  refs=[rules.parse_ref(ref) for ref in args.ref or []], wake=args.wake,
+                                  attachments=attach)
     except rules.Refused as error:
         return _refused(error)
     if args.json and len(sent) > 1:
@@ -161,11 +163,13 @@ def reply(args: argparse.Namespace) -> int:
     queue = _queue(args)
     try:
         body = _body(args)
-        if not body and not args.subject:
-            raise rules.Refused("invalid_record", "nothing to send: pass --message, --message-file or --subject")
+        attach = getattr(args, "attach", None) or []
+        if not body and not args.subject and not attach:
+            raise rules.Refused("invalid_record", "nothing to send: pass --message, --message-file, --subject or --attach")
         parent = messages.resolve(queue, args.id)
         message = messages.reply(queue, args, str(parent["id"]), subject=args.subject, body=body or "",
-                                 refs=[rules.parse_ref(ref) for ref in args.ref or []], wake=args.wake)
+                                 refs=[rules.parse_ref(ref) for ref in args.ref or []], wake=args.wake,
+                                 attachments=attach)
     except rules.Refused as error:
         return _refused(error)
     _report(queue, message, args.json)

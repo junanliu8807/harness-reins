@@ -13,10 +13,11 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import time
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence
 
 from ..core import capabilities, envelope, ids, linkwire, messages as rules, records, results, targets
 from ..harness import get_agent
@@ -192,14 +193,20 @@ def _sender(queue: Path, args: argparse.Namespace) -> tuple[Optional[str], Optio
 
 
 def send(queue: Path, args: argparse.Namespace, to: str, *, subject: Optional[str], body: str, refs: list[dict[str, str]],
-         wake: Optional[str] = None, reply_to: Optional[str] = None, held: bool = False) -> dict[str, object]:
+         wake: Optional[str] = None, reply_to: Optional[str] = None, held: bool = False,
+         attachments: Sequence[str] = ()) -> dict[str, object]:
     """Admit one message and queue its callback, or raise Refused with nothing queued.
 
     ``held``: the caller already holds the link lock (send_many does, for all its recipients).
+    ``attachments``: files to send with it, which only a bridge to a chat app carries.
     """
     name, alias = linkwire.parse_address(to)
     if alias is not None and link.load_bridge(queue, alias) is not None:
-        return _send_bridge(queue, args, name, alias, subject=subject, body=body, reply_to=reply_to, held=held)
+        return _send_bridge(queue, args, name, alias, subject=subject, body=body, reply_to=reply_to, held=held,
+                            attachments=attachments)
+    if attachments:
+        raise rules.Refused("invalid_record", f"--attach reaches only a chat app bridge (NAME@BRIDGE), not {to}; "
+                                              "between sessions, pass a file with --ref path:PATH. Nothing was sent.")
     if alias is not None:
         return _send_remote(queue, args, name, alias, subject=subject, body=body, refs=refs, wake=wake,
                             reply_to=reply_to, held=held)
@@ -270,7 +277,8 @@ def _admit(queue: Path, message: dict[str, object], target: Mapping[str, object]
 
 
 def send_many(queue: Path, args: argparse.Namespace, names: list[str], *, subject: Optional[str], body: str,
-              refs: list[dict[str, str]], wake: Optional[str] = None) -> list[dict[str, object]]:
+              refs: list[dict[str, str]], wake: Optional[str] = None,
+              attachments: Sequence[str] = ()) -> list[dict[str, object]]:
     """One message to each of ``names``, or to none of them.
 
     Each recipient gets an ordinary message of its own (own thread, own receipts), so every rule of a single
@@ -279,7 +287,8 @@ def send_many(queue: Path, args: argparse.Namespace, names: list[str], *, subjec
     """
     recipients = list(dict.fromkeys(names))  # the same name twice gets one message
     if len(recipients) == 1:
-        return [send(queue, args, recipients[0], subject=subject, body=body, refs=refs, wake=wake)]
+        return [send(queue, args, recipients[0], subject=subject, body=body, refs=refs, wake=wake,
+                     attachments=attachments)]
     rules.validate_body(body)
     queue_store.ensure_daemon_dirs(queue)
     guard = link.lock(queue)
@@ -294,6 +303,9 @@ def send_many(queue: Path, args: argparse.Namespace, names: list[str], *, subjec
             name, alias = linkwire.parse_address(to)
             if alias is not None and link.load_bridge(queue, alias) is not None:
                 _paired_bridge(queue, name, alias)
+            elif attachments:
+                raise rules.Refused("invalid_record", f"--attach reaches only a chat app bridge, not {to}; "
+                                                      "nothing was sent to anyone.")
             elif alias is not None:
                 _active_peer(queue, alias)
             elif link.load_session(queue, name) is None:
@@ -313,7 +325,8 @@ def send_many(queue: Path, args: argparse.Namespace, names: list[str], *, subjec
                 raise rules.Refused(exc.code, f"{exc} Nothing was sent to anyone.", alert=exc.alert) from None
             rates[sender] = rates.get(sender, []) + [now]
             rates[f"{sender}>{to}"] = rates.get(f"{sender}>{to}", []) + [now]
-        return [send(queue, args, to, subject=subject, body=body, refs=refs, wake=wake, held=True)
+        return [send(queue, args, to, subject=subject, body=body, refs=refs, wake=wake, held=True,
+                     attachments=attachments)
                 for to in recipients]
     finally:
         queue_store.release_owner_lock(guard, remove=False)
@@ -413,14 +426,38 @@ def _paired_bridge(queue: Path, name: str, bridge_name: str) -> dict[str, object
     return bridge
 
 
+ATTACH_LIMIT = 10  # files with one message
+
+
+def _checked_files(paths: Sequence[str]) -> list[Path]:
+    """The files a session wants to send, checked before anything is admitted."""
+    from . import telegram
+    if len(paths) > ATTACH_LIMIT:
+        raise rules.Refused("invalid_record", f"at most {ATTACH_LIMIT} files go with one message")
+    files = []
+    for text in paths:
+        path = Path(text).expanduser().absolute()
+        if not path.is_file():
+            raise rules.Refused("invalid_record", f"{text} is not a file; nothing was sent")
+        if path.stat().st_size > telegram.UPLOAD_LIMIT:
+            raise rules.Refused("invalid_record", f"{text} is over 50 MB, the most a Telegram bot can send")
+        files.append(path)
+    return files
+
+
 def _send_bridge(queue: Path, args: argparse.Namespace, name: str, bridge_name: str, *, subject: Optional[str],
-                 body: str, reply_to: Optional[str], held: bool = False) -> dict[str, object]:
+                 body: str, reply_to: Optional[str], held: bool = False,
+                 attachments: Sequence[str] = ()) -> dict[str, object]:
     rules.validate_body(body)
+    files = _checked_files(attachments)
     queue_store.ensure_daemon_dirs(queue)
     guard = None if held else link.lock(queue)
     try:
         bridge = _paired_bridge(queue, name, bridge_name)
         sender_name, sender_harness = _sender(queue, args)
+        made_up = bool(files) and not body and not subject
+        if made_up:
+            subject = ", ".join(path.name for path in files)[:rules.SUBJECT_LIMIT]
         parent = None
         if reply_to is not None:
             parent = link.load_message(queue, reply_to)
@@ -444,7 +481,18 @@ def _send_bridge(queue: Path, args: argparse.Namespace, name: str, bridge_name: 
         _admit_limits(queue, dict(message, to=dict(message["to"], name=label)), thread, rates, limits, now,
                       waits_here=False)
         text = f"{subject}\n\n{body}" if subject and body else (body or subject or "")
-        wire = json.dumps({"id": message["id"], "text": text,
+        if made_up:
+            text = ""  # files alone: a subject made up from their names is not worth a caption
+        # A copy of each file: what goes out is what was named now, even if the original changes or goes.
+        copies = []
+        for number, path in enumerate(files, 1):  # a folder each: two files may share a name
+            copy = link.attachments_dir(queue, bridge_name) / f"out-{message['id']}" / str(number) / path.name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, copy)
+            os.chmod(copy, 0o600)
+            copies.append(str(copy))
+        message["attachments"] = [Path(item).name for item in copies]
+        wire = json.dumps({"id": message["id"], "text": text, "attachments": copies,
                            "reply_to": parent["local"].get("telegram_message_id") if parent else None},
                           ensure_ascii=False)
         _count(queue, thread, rates, sender, label, now)
@@ -465,6 +513,10 @@ def _admit_from_bridge(queue: Path, bridge: Mapping[str, object], incoming: Mapp
     text = incoming.get("text")
     if not isinstance(update, int) or not isinstance(text, str):
         raise rules.Refused("invalid_record", "a bridge message needs its update id and text")
+    files = [item for item in incoming.get("attachments") or [] if isinstance(item, dict)
+             and isinstance(item.get("path"), str)][:rules.REFS_LIMIT]
+    if not text.strip() and files:  # a photo or a file alone: say what it is, the file itself is the reference
+        text = ", ".join(f"[{item.get('kind', 'file')}: {item.get('name')}]" for item in files)
     bot = incoming.get("bot") or bridge.get("bot")  # update ids count per bot: a new bot starts over
     local_id = "m-" + hashlib.sha256(f"bridge:{name}:{bot}:{update}".encode("utf-8")).hexdigest()[:16]
     guard = link.lock(queue)
@@ -482,7 +534,8 @@ def _admit_from_bridge(queue: Path, bridge: Mapping[str, object], incoming: Mapp
         sender = f"{bridge['as']}@{name}"
         message = rules.new_message(
             node=link.node_id(queue), sender_name=str(bridge["as"]), sender_harness="telegram", to=str(bridge["to"]),
-            subject=rules.subject_from(text, sender), body=text[:rules.BODY_LIMIT], refs=[], wake="resume",
+            subject=rules.subject_from(text, sender), body=text[:rules.BODY_LIMIT],
+            refs=[{"kind": "path", "path": str(item["path"])} for item in files], wake="resume",
             thread=parent["thread"] if parent else None, in_reply_to=parent["id"] if parent else None,
             hop=0, ttl_days=limits["ttl_days"], now=now)  # a person's message never counts towards a reply loop
         message["id"] = local_id
@@ -794,7 +847,7 @@ def report(queue: Path, *, now: Optional[float] = None) -> None:
 
 
 def reply(queue: Path, args: argparse.Namespace, parent_id: str, *, subject: Optional[str], body: str,
-          refs: list[dict[str, str]], wake: Optional[str] = None) -> dict[str, object]:
+          refs: list[dict[str, str]], wake: Optional[str] = None, attachments: Sequence[str] = ()) -> dict[str, object]:
     parent = link.load_message(queue, parent_id)
     if parent is None:
         raise rules.Refused("unknown_name", f"no message {parent_id} on this machine")
@@ -810,7 +863,8 @@ def reply(queue: Path, args: argparse.Namespace, parent_id: str, *, subject: Opt
             subject = subject[:rules.SUBJECT_LIMIT - 3] + "..."
     peer = parent["local"].get("peer") or parent["local"].get("bridge")
     to = f"{sender}@{peer}" if peer else sender
-    return send(queue, args, to, subject=subject, body=body, refs=refs, wake=wake, reply_to=parent_id)
+    return send(queue, args, to, subject=subject, body=body, refs=refs, wake=wake, reply_to=parent_id,
+                attachments=attachments)
 
 
 def _live_only(harness: str) -> bool:
@@ -1009,9 +1063,21 @@ def maintain(queue: Path, *, now: Optional[float] = None) -> None:
                 link.remove_sent(queue, str(record["id"]))
         except (KeyError, TypeError, OSError, rules.Refused) as exc:
             print(f"reins: warning: could not maintain sent message {record.get('id')}: {exc}", file=sys.stderr)
+    _prune_attachments(queue, moment, (limits["ttl_days"] + limits["retention_days"]) * 86400)
     for thread in link.all_threads(queue):
         if isinstance(thread.get("last_at"), (int, float)) and moment - thread["last_at"] >= limits["retention_days"] * 86400:
             link.remove_thread(queue, str(thread["id"]))
+
+
+def _prune_attachments(queue: Path, now: float, keep: float) -> None:
+    """Files a bridge received or sent are kept as long as their message is, then removed."""
+    for bridge_dir in (layout.link_root(queue) / "attachments").glob("*"):
+        for folder in bridge_dir.glob("*"):
+            try:
+                if folder.is_dir() and now - folder.stat().st_mtime >= keep:
+                    shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                continue
 
 
 def _has_callback(queue: Path, callback: str) -> bool:

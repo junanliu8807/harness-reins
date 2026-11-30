@@ -51,6 +51,8 @@ def telegram(args: argparse.Namespace) -> int:
     guard = link.lock(queue)
     try:
         earlier = link.load_bridge(queue, name)
+        if earlier is not None and earlier.get("bot_id") is None and earlier.get("bot") == username:
+            earlier = dict(earlier, bot_id=bot_id)  # made before bridges recorded the id: the same bot, adopted
         if earlier is not None and earlier.get("bot_id") != bot_id:
             # Another bot under the same name is not changed in place: its queue, cursor and pairing belong to
             # the old bot and the person paired with it.

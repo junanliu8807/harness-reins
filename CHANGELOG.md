@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Telegram bridges carry photos and files both ways. What you send the bot (up to 20 MB) is saved on this machine
+  and the message names its path for the agent to read; a session sends a picture or a file with `--attach FILE`
+  on `reins send` or `reins reply` (up to 50 MB, repeatable), shown as a photo when it is an image. Voice, video and
+  stickers are not passed on yet. Attachments are removed with their messages.
+
 ## 0.15.1 — 2026-11-30
 
 - Reach a session from Telegram: `reins bridge telegram --token-file FILE --to SESSION` connects a bot, you pair

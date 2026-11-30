@@ -164,7 +164,8 @@ The command prints a line `/pair <code>`; send it to the bot in a private Telegr
 
 - You are `me@sec` in Reins (`--as` picks another name). The session writes to you with `reins send me@sec -m "..."` and answers what you sent with `reins reply`.
 - Replying in Telegram to one of the bot's messages continues that message's thread.
-- Long messages go in parts; only text is passed on for now.
+- Long messages go in parts.
+- **Photos and files:** what you send the bot (up to 20 MB) is saved on this machine and the message names its path, so the agent reads it directly. The session sends you a picture or a file with `--attach` (up to 50 MB, repeatable): `reins send me@sec -m "today's loss curve" --attach plots/loss.png`; pictures show in the chat, anything else goes as a file. Voice, video and stickers are not passed on yet. `--attach` reaches only a bot; between sessions use `--ref path:...`. Attachments are removed with their messages.
 - One bot reaches one session; make one bot per session. Only one program at a time can receive a bot's messages, so do not also use a bot given to Reins with Claude Code's Telegram plugin.
 - Add `--wake never` if its messages should not start a closed session.
 - `reins bridge list` shows each bot, its session and its connection; when it cannot get through it says why (token not valid, another program receiving, network or proxy). `reins bridge remove sec` removes it.

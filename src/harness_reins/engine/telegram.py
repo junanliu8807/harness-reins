@@ -12,11 +12,18 @@ import os
 import re
 import urllib.error
 import urllib.request
+import uuid
+from pathlib import Path
 from typing import Optional, Sequence
 
 API_ENV = "REINS_TELEGRAM_API"  # another API base, for tests
 DEFAULT_API = "https://api.telegram.org"
 TEXT_LIMIT = 4096               # characters in one Telegram message
+CAPTION_LIMIT = 1024            # characters under a photo or file
+DOWNLOAD_LIMIT = 20 * 1024 * 1024   # bytes a bot may download (getFile)
+UPLOAD_LIMIT = 50 * 1024 * 1024     # bytes a bot may upload as a document
+PHOTO_LIMIT = 10 * 1024 * 1024      # bytes sendPhoto takes; larger images go as documents
+PHOTO_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 POLL_TIMEOUT = 50               # seconds one getUpdates may wait
 SLACK = 20.0                    # seconds of network time on top of a call's own wait
 PERMANENT = (400, 401, 403, 404)
@@ -48,11 +55,12 @@ class Telegram:
     def _scrub(self, text: str) -> str:
         return text.replace(self._token, "<token>")
 
-    def call(self, method: str, params: Optional[dict[str, object]] = None, *, wait: float = 0) -> object:
+    def call(self, method: str, params: Optional[dict[str, object]] = None, *, wait: float = 0,
+             body: Optional[bytes] = None, content_type: str = "application/json") -> object:
         try:  # the URL holds the token: even building the request is inside, so no error can show it
             request = urllib.request.Request(f"{self._base}/bot{self._token}/{method}",
-                                             data=json.dumps(params or {}).encode("utf-8"),
-                                             headers={"Content-Type": "application/json"}, method="POST")
+                                             data=body if body is not None else json.dumps(params or {}).encode("utf-8"),
+                                             headers={"Content-Type": content_type}, method="POST")
             with urllib.request.urlopen(request, timeout=wait + SLACK) as response:
                 answer = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
@@ -77,6 +85,53 @@ class Telegram:
         if not isinstance(me, dict) or not me.get("is_bot") or not isinstance(me.get("id"), int):
             raise TelegramError(401, "that token does not belong to a bot")
         return str(me["id"]), str(me.get("username") or me["id"])
+
+    def download(self, file_id: str, destination: Path) -> int:
+        """Fetch a file someone sent the bot to ``destination``; its size. Refuses one over the bot limit."""
+        info = self.call("getFile", {"file_id": file_id})
+        if not isinstance(info, dict) or not isinstance(info.get("file_path"), str):
+            raise TelegramError(400, "Telegram 400: the file is not available to the bot")
+        if int(info.get("file_size") or 0) > DOWNLOAD_LIMIT:
+            raise TelegramError(400, "Telegram 400: file is too big")
+        try:
+            with urllib.request.urlopen(f"{self._base}/file/bot{self._token}/{info['file_path']}",
+                                        timeout=120) as response:
+                data = response.read(DOWNLOAD_LIMIT + 1)
+        except Exception as exc:  # noqa: BLE001 - the URL holds the token; see call()
+            reason = getattr(exc, "reason", exc)
+            raise TelegramError(None, self._scrub(f"cannot reach the Telegram API: {reason}")) from None
+        if len(data) > DOWNLOAD_LIMIT:
+            raise TelegramError(400, "Telegram 400: file is too big")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(f".{destination.name}.part")
+        with open(temporary, "wb") as handle:
+            os.chmod(temporary, 0o600)
+            handle.write(data)
+        os.replace(temporary, destination)
+        return len(data)
+
+    def upload(self, chat: int, path: Path, caption: str = "", reply_to: Optional[int] = None) -> int:
+        """Send one file, as a photo when it is a small enough image; its message id."""
+        size = path.stat().st_size
+        photo = path.suffix.lower() in PHOTO_SUFFIXES and size <= PHOTO_LIMIT
+        method, field = ("sendPhoto", "photo") if photo else ("sendDocument", "document")
+        fields: dict[str, str] = {"chat_id": str(chat)}
+        if caption:
+            fields["caption"] = caption[:CAPTION_LIMIT]
+        if reply_to is not None:
+            fields["reply_parameters"] = json.dumps({"message_id": reply_to, "allow_sending_without_reply": True})
+        boundary = uuid.uuid4().hex
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+                 for name, value in fields.items()]
+        filename = path.name.replace('"', "_").replace("\r", "_").replace("\n", "_")
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+                     f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8") + path.read_bytes() + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        message = self.call(method, body=b"".join(parts), content_type=f"multipart/form-data; boundary={boundary}",
+                            wait=120)
+        if not isinstance(message, dict) or not isinstance(message.get("message_id"), int):
+            raise TelegramError(None, "Telegram did not say which message it made")
+        return int(message["message_id"])
 
     def check(self) -> str:
         """The bot's username; fails when the token is not valid."""
@@ -129,6 +184,8 @@ _CAUSES: Sequence[tuple[str, str]] = (
     (r"bot was blocked by the user", "you blocked the bot in Telegram; unblock it there"),
     (r"chat not found", "the paired chat is gone; pair again with `reins bridge telegram`"),
     (r"Telegram 429", "Telegram is rate-limiting this bot; it continues by itself"),
+    (r"file is too big|too large|Request Entity Too Large", "the file is over Telegram's limit for bots "
+                                                            "(20 MB to receive, 50 MB to send)"),
     (r"cannot reach the Telegram API|timed out|Connection|Name or service|proxy",
      "the Telegram API cannot be reached; check this machine's network and the proxy in the Reins service "
      "(service-proxy.env)"),
