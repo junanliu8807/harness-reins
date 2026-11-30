@@ -135,7 +135,21 @@ reins link connect --dir /mnt/shared/reins-link --code <code>  # second machine,
 
 The pairing code holds the pair's key and works once; pass it on yourself. From then on every file in the directory is signed with that key, and a file anyone else puts there is never read. Message text in the directory is not encrypted, so use it only when every account that can read the directory is yours. Both machines must use the same OS account (the same uid) for it.
 
-**See and undo:**
+**Join from an image** when one image starts on many machines: each container joins and names itself, with no pairing one by one. On a machine that runs for good and sees the shared directory, open a join code:
+
+```bash
+reins link connect --dir /mnt/shared/reins-link --standing
+```
+
+In the container you make the image from, run this once, then commit it:
+
+```bash
+reins link connect --dir /mnt/shared/reins-link --code <join code> --on-start --as 'gpu-{n}'
+```
+
+That container is now a template and does not join itself. Each time the image starts on a machine, it joins as a new machine: `gpu-1`, `gpu-2` and so on. A restart, or a new container on the same `~/.reins` volume, keeps the name. Environment variables change things at start: `REINS_NODE_NAME` (this machine's name or rule; `{host}` is its host name), `REINS_LINK_CODE` (the join code, so the image does not hold it) and `REINS_LINK_DIR` (the shared directory's path on this machine). Run the containers with the main machine's uid, and start the daemon with the container (`reins daemon` in the foreground). The join code is a credential: keep the image private. Run `--standing` again for a new code; `reins link remove --standing` ends it. Machines that join this way message the main machine only.
+
+**See and remove:**
 
 ```bash
 reins link list            # paired machines, their sessions, last contact and errors

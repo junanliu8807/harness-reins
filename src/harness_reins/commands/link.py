@@ -43,7 +43,35 @@ def connect(args: argparse.Namespace) -> int:
         if args.dir and args.host:
             raise Refused("invalid_record", "give either an SSH host or --dir, not both")
         wake = args.wake or "resume"  # as on one machine: a closed session is started when its harness allows it
-        if args.dir and args.code:
+        if (args.standing or args.on_start) and not args.dir:
+            raise Refused("invalid_record", "--standing and --on-start go with --dir PATH, the shared directory")
+        if args.rule and not args.on_start:
+            raise Refused("invalid_record", "--as names the machines started from an image; it goes with --on-start")
+        if args.standing:
+            if args.code or args.on_start or args.name:
+                raise Refused("invalid_record", "--standing makes this the main machine; it takes only --dir and --wake")
+            from ..engine import joining
+            code = joining.stand(queue, args.dir, wake=wake)
+            print("This machine is now the main one for that directory. In the container you make the image from, run "
+                  "(with the path the directory has there):")
+            print(f"  reins link connect --dir {args.dir} --code {code} --on-start --as 'NAME-{{n}}'")
+            print("Every machine started from that image pairs with this one by itself. The code holds the key of "
+                  "those pairings: keep the image private, or leave --code out and give the code at start as "
+                  f"{joining.CODE_ENV}. Run --standing again for a new code; `reins link remove --standing` ends it.")
+        elif args.on_start:
+            from ..engine import joining
+            unpaired = joining.prepare(queue, args.dir, args.code, rule=args.rule, name=args.name, wake=wake)
+            if unpaired:
+                print(f"Unpaired {', '.join(unpaired)}: a template keeps no pairings, so no copy inherits them.")
+            print("This machine is now a template: it does not join itself. Commit it as an image. A copy started "
+                  f"under another host name joins through {args.dir} and is named "
+                  f"{args.rule or 'by ' + joining.NAME_ENV + ' or ' + linkwire.DEFAULT_RULE} on the main machine.")
+            if not args.code:
+                print(f"Give each copy the join code when it starts: -e {joining.CODE_ENV}=reins-join:...")
+            print(f"Where the shared directory has another path on a machine, set {joining.DIR_ENV} there.")
+            _daemon_note(queue)
+            return 0
+        elif args.dir and args.code:
             peer = peering.join_dir(queue, args.dir, args.code, alias=args.name, wake=wake)
             print(f"Paired with {peer['alias']} through {args.dir}. Send to its sessions as NAME@{peer['alias']}.")
         elif args.dir:
@@ -100,6 +128,11 @@ def list_peers(args: argparse.Namespace) -> int:
     from ..engine import link_sync
     from ..store import link
     queue = _queue(args)
+    standing, joins = link.load_standing(queue), link.load_join(queue)
+    joining = link.load_join_status(queue) if joins is not None else None
+    if joining and joining.get("state") == "joined":  # what the main machine calls this one arrives later
+        joined = link.load_peer(queue, str(joining.get("alias"))) if joining.get("alias") else None
+        joining = dict(joining, known_as=(joined or {}).get("known_as"))
     rows = []
     for peer in link.peers(queue):
         alias = str(peer["alias"])
@@ -114,9 +147,18 @@ def list_peers(args: argparse.Namespace) -> int:
             "names": [f"{item['name']}@{alias}" for item in link.load_names(queue, alias)],
             "problem": link_sync.problem(queue, alias),
             "last_ok": max((str(value) for key, value in status.items() if key.endswith("_ok_at")), default=None),
+            "joined_with_code": bool(peer.get("join")), "known_as": peer.get("known_as"),
         })
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if standing:
+        members = sum(1 for row in rows if row["joined_with_code"])
+        print(f"Join code open for {standing.get('dir')}: {members} machine(s) joined with it "
+              "(reins link remove --standing ends it)")
+    if joining is not None:
+        print(f"Joining: {_joining_text(joining)}")
+    if not rows and (standing or joins):
         return 0
     if not rows:
         print("No paired machines. Pair one with: reins link connect HOST  (or --dir PATH for a shared directory)")
@@ -127,13 +169,17 @@ def list_peers(args: argparse.Namespace) -> int:
             how += ", this machine carries"
         elif row["role"] == "host":
             how += ", it carries"
+        if row["joined_with_code"]:
+            how += ", joined with the join code"
         print(f"{row['alias']:<16} {row['state']:<8} {how}  {row['where']}")
+        if row["known_as"]:
+            print(f"    it calls this machine {row['known_as']}")
         if row["state"] == "pending":
             print("    waiting for the other machine to accept the pairing code")
             continue
         print(f"    carrier {'running' if row['running'] else 'not running'}; last contact {row['last_ok'] or 'never'}; "
               f"{row['waiting_to_send']} file(s) waiting to go; closed sessions "
-              f"{'may' if row['wake'] == 'resume' else 'are not'} started by its messages")
+              f"{'may be' if row['wake'] == 'resume' else 'are not'} started by its messages")
         if row["names"]:
             print(f"    sessions: {', '.join(row['names'])}")
         if row["problem"]:
@@ -141,9 +187,33 @@ def list_peers(args: argparse.Namespace) -> int:
     return 0
 
 
+def _joining_text(status: dict) -> str:
+    state = status.get("state")
+    if state == "template":
+        return ("this machine is a template and does not join; a copy started under another host name does "
+                "(do not give a copy the template's --hostname)")
+    if state == "joined":
+        known = f"; the main machine calls this one {status['known_as']}" if status.get("known_as") else \
+            "; waiting for the main machine to confirm (is its daemon running?)"
+        return f"joined, the main machine is {status.get('alias')} here{known}"
+    return f"NOT JOINED: {status.get('error') or 'not tried yet; the daemon tries on its next round'}"
+
+
 def remove(args: argparse.Namespace) -> int:
     from ..engine import peering
     from .messages import _refused
+    if args.standing:
+        from ..engine import joining
+        if args.alias:
+            print("reins: give either a machine or --standing", file=sys.stderr)
+            return 2
+        directory = joining.stop(_queue(args))
+        print(f"The join code for {directory} no longer works; machines that joined with it stay paired."
+              if directory else "There is no join code open on this machine.")
+        return 0
+    if not args.alias:
+        print("reins: which machine? Give its name from reins link list", file=sys.stderr)
+        return 2
     try:
         result = peering.remove(_queue(args), args.alias)
     except Refused as error:
@@ -207,12 +277,22 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
                                 help="resume (default): its messages start a closed session as messages on this "
                                      "machine do, which costs model usage. never: they wait until the session opens. "
                                      "With the name of a machine already paired, only changes this")
+    connect_parser.add_argument("--standing", action="store_true",
+                                help="With --dir: hand out a join code that every machine started from one image "
+                                     "can pair with (docs/design/link-join.md)")
+    connect_parser.add_argument("--on-start", action="store_true",
+                                help="With --dir and a join code: make this machine a template for an image; each "
+                                     "copy joins by itself when it starts")
+    connect_parser.add_argument("--as", dest="rule", metavar="RULE",
+                                help="With --on-start: how the main machine names each copy, e.g. 'gpu-{n}' "
+                                     "({n}: the next free number, {host}: its host name; default node-{n})")
     connect_parser.add_argument("--queue-dir", help="Wakeup queue directory")
     list_parser = actions.add_parser("list", help="Paired machines, their sessions and whether messages get through")
     list_parser.add_argument("--json", action="store_true", help="Print JSON")
     list_parser.add_argument("--queue-dir", help="Wakeup queue directory")
     remove_parser = actions.add_parser("remove", help="Unpair a machine")
-    remove_parser.add_argument("alias", help="Its name in reins link list")
+    remove_parser.add_argument("alias", nargs="?", help="Its name in reins link list")
+    remove_parser.add_argument("--standing", action="store_true", help="End this machine's join code instead")
     remove_parser.add_argument("--queue-dir", help="Wakeup queue directory")
     box_parser = sub.add_parser("_link-box", help=argparse.SUPPRESS)
     box_parser.add_argument("--hello", action="store_true", help=argparse.SUPPRESS)

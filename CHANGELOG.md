@@ -1,11 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.15.2 — 2026-11-30
 
 - Telegram bridges carry photos and files both ways. What you send the bot (up to 20 MB) is saved on this machine
   and the message names its path for the agent to read; a session sends a picture or a file with `--attach FILE`
   on `reins send` or `reins reply` (up to 50 MB, repeatable), shown as a photo when it is an image. Voice, video and
   stickers are not passed on yet. Attachments are removed with their messages.
+- Join from an image: `reins link connect --dir DIR --standing` on a main machine hands out a join code; run
+  `reins link connect --dir DIR --code CODE --on-start --as 'gpu-{n}'` in a container and commit it. Every copy of
+  that image pairs with the main machine by itself when it starts and gets the next name (`gpu-1`, `gpu-2`; the
+  default rule is `node-{n}`), each with its own identity; a restart or a volume keeps the name. `REINS_NODE_NAME`,
+  `REINS_LINK_CODE` and `REINS_LINK_DIR` change the name, the code and the directory's path at start. `reins link
+  list` says how joining goes and why not when it does not. Copies message the main machine, not each other.
 
 ## 0.15.1 — 2026-11-30
 
