@@ -1,0 +1,33 @@
+{
+  "source_commit": "3d250f80c950c87a9a6fa9146054843423067530",
+  "language": "en",
+  "pages": [
+    "index.md",
+    "installation.md",
+    "quickstart.md",
+    "overview.md",
+    "guides/use-cases.md",
+    "benchmark.md",
+    "guides/tui.md",
+    "guides/run.md",
+    "guides/agents.md",
+    "guides/external-jobs.md",
+    "guides/callbacks.md",
+    "guides/messages.md",
+    "guides/templates.md",
+    "guides/goals.md",
+    "integrations/support.md",
+    "integrations/codex.md",
+    "integrations/claude.md",
+    "integrations/pi.md",
+    "integrations/dsh.md",
+    "integrations/agy.md",
+    "integrations/desktop.md",
+    "reference/cli.md",
+    "reference/configuration.md",
+    "troubleshooting.md",
+    "reference/engineering.md",
+    "reference/contributing.md",
+    "reference/publishing.md"
+  ]
+}
