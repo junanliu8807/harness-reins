@@ -1,0 +1,204 @@
+# 会话之间发消息
+
+Codex、Claude Code、Pi 和 DeepSeek Harness 会话可以直接互相发消息，同一台机器上可以，配对过的两台机器之间也可以。一个会话写代码，另一个审查，第三个在 GPU 机器上跑测试，它们之间不用你来回转述。
+
+对方在忙，消息会排队；对方已关闭，Claude Code 和用 `reins pi` 打开的 Pi 会被自动拉起来处理。
+
+## 三步开始
+
+在要接收消息的会话里起个名字：
+
+```bash
+reins session register reviewer
+```
+
+在另一个会话里，同样先起名，然后发送：
+
+```bash
+reins session register planner
+reins send reviewer --subject "检查队列改动" -m "分支 feature/queue 可以看了，重点看重试逻辑。"
+```
+
+对方收到后回复：
+
+```bash
+reins reply m-6ae8b07359c6e7f5 -m "看完了，第 42 行的重试没有上限。"
+```
+
+回复同时也算确认收到。
+
+也可以直接让 Agent 来做，例如告诉它：“注册为 planner，把这个改动发给 reviewer 审查”。`reins setup` 安装的技能已经教过它这些命令。
+
+**发给几个会话：** 在 `send` 后面多写几个名字，每人收到一条普通消息（各自的对话、各自的状态），本机和其他机器的名字可以混着写。要么全发，要么全不发：有一个名字不存在或超了限额，就一条都不发，并说明是哪个。限额按每个收件人分别计算，回复只回给发送方，没有“回复全部”。
+
+```bash
+reins send reviewer tester@gpu1 planner -m "主分支已更新，请各自 rebase"
+```
+
+## 消息什么时候到
+
+| 对方的状态 | Codex | Claude Code | Pi | DeepSeek Harness |
+| --- | --- | --- | --- | --- |
+| 空闲 | 立刻开始新一轮 | 立刻开始新一轮 | 立刻开始新一轮 | `reins wait` 运行时立刻收到 |
+| 正在工作 | 这一轮结束后收到 | 下一次模型调用时收到 | 当前命令结束后收到 | `reins wait` 运行时立刻收到 |
+| 已关闭 | 重新打开后收到 | 自动恢复会话来处理 | `reins pi` 打开的自动恢复；其他的重新打开后收到 | 留在 `reins inbox` |
+
+消息和任务结果走同一条路：没有进程在接收时，Reins 用无头方式恢复 Claude Code 会话或 `reins pi` 打开的 Pi 会话。这会消耗模型额度。
+
+**开着的 Claude Code 不会分叉。** `reins setup` 在 Claude Code 的用户设置里加一个钩子，消息直接进开着的窗口，窗口空闲时也能叫醒它，不用再运行 `reins wait`。只要窗口开着，Reins 就不会在它旁边恢复同一个会话；关闭之后才恢复。不想加钩子就用 `reins setup --no-claude-hook`，移除用 `reins install-claude-hook --remove`。没有钩子时，也可以用 `reins claude` 打开会话，或者让 `reins wait` 在后台运行；三者都没有时，消息等到窗口关闭后再恢复处理，不会丢。
+
+**一个会话同一时间只有一个无头恢复。** 同时到的多条消息按顺序逐条处理。
+
+**DeepSeek Harness 也需要。** `reins wait` 作为 DSH 后台作业运行。DSH 不能 headless 恢复，所以 `--wake resume` 在这里不会启动任何进程，消息里会说明这一点。
+
+**Codex 沙箱。** 如果沙箱挡住了 `~/.reins`，批准这条命令，或者把这个目录加进可写目录。
+
+Codex 默认只进队列，因为 Reins 分不清它是开着还是已关闭。要恢复已关闭的 Codex，明确加上 `--wake resume`。任何会话都不想被拉起时，用 `--wake never`：
+
+```bash
+reins send planner --wake resume -m "CI 挂了，需要现在处理。"
+reins send reviewer --wake never -m "有空再看。"
+```
+
+
+## 查看消息和状态
+
+```bash
+reins session list        # 有哪些会话，消息现在怎么到达
+reins inbox               # 这个会话的未读消息
+reins inbox --sent        # 自己发的消息和它们的状态
+reins inbox --thread <ID> # 整个对话
+reins message show <ID>   # 读一条消息
+```
+
+状态只说明已知的事实：
+
+| 状态 | 含义 |
+| --- | --- |
+| `queued` | 已保存，还没交给对方 |
+| `published` | 已交给对方的通道，不代表已读 |
+| `acked` | 对方确认看过，不代表同意或完成 |
+| `failed` | 投递失败，修好后用 `reins retry --id <回调ID>` 重发 |
+| `unknown` | 无法确定是否送达，Reins 不会自动重发，先看对方会话再决定 |
+| `expired` | 7 天内没人读 |
+| `canceled` | 被 `reins cancel` 撤销 |
+
+## 防止 Agent 没完没了
+
+两个 Agent 互相回复可能一直停不下来。Reins 替你设了上限：
+
+| 限制 | 默认值 |
+| --- | --- |
+| 连续回复层数 | 30 |
+| 单个对话的消息数 | 300 |
+| 单个对话每分钟消息数 | 20 |
+| 同一发送方每分钟消息数 | 120 |
+| 两个会话之间每小时消息数 | 120 |
+| 等待投递的消息总数 | 1000 |
+
+达到上限后，命令拒绝发送并让 Agent 停下来告诉你。这个提醒只给人看，不会再发给任何 Agent，所以不会变成下一轮对话。在 `reins status` 或 `reins doctor` 里能看到，用这条命令查看和清除：
+
+```bash
+reins message alerts
+reins message alerts --clear
+```
+
+需要调整时写在 `~/.reins/link/config.yaml`：
+
+```yaml
+limits:
+  hop: 60
+  pair_per_hour: 240
+```
+
+## 跨机器
+
+两台机器配对一次，之后用 `名字@机器` 发消息，其余用法和本机完全一样：回复、收件箱、状态、限额都照常。
+
+```bash
+reins send reviewer@gpu1 -m "分支 feature/queue 可以看了"
+```
+
+**用 SSH 配对**：能 SSH 到对方的那台机器上运行一次，不用在对方那边做任何事。
+
+```bash
+reins link connect gpu1          # gpu1 是 ~/.ssh/config 里的别名，或者 user@host
+```
+
+只有一个方向能连也没关系，比如你的电脑能 SSH 进 AutoDL 容器，容器连不回来：两个方向的消息都由连接的那一方搬运，被连的一方不需要任何出站连接。对方要装好 Reins（`reins setup` 会放在 `~/.reins/bin/reins`），`ssh gpu1` 要能免密码登录。
+
+**用共享目录配对**：两台机器能看到同一个目录时（NFS、JuiceFS、共享云盘），不需要网络连接。
+
+```bash
+reins link connect --dir /mnt/shared/reins-link                 # 第一台：打印一行配对码
+reins link connect --dir /mnt/shared/reins-link --code <配对码>  # 第二台：用它自己看到的路径
+```
+
+配对码里有这对机器的密钥，只能用一次，请自己转给对方。之后目录里的每个文件都带这个密钥的签名，没有密钥的人放进来的文件不会被读取。目录里的消息正文是明文，所以只用在所有能读这个目录的账号都是你自己的时候。两边要用同一个系统账号（同一个 uid）访问它。
+
+**从镜像自动入网**：一个镜像在多台机器上启动，每个容器自己入网、自己起名，不用逐台配对。在一台长期运行、能看到共享目录的机器上开一个入网码：
+
+```bash
+reins link connect --dir /mnt/shared/reins-link --standing
+```
+
+在做镜像的容器里运行一次，然后 commit：
+
+```bash
+reins link connect --dir /mnt/shared/reins-link --code <入网码> --on-start --as 'gpu-{n}'
+```
+
+这个容器从此是模板，自己不入网。镜像每在一台机器上启动一次，就作为新机器入网，依次叫 `gpu-1`、`gpu-2`……重启、或 `~/.reins` 在持久卷上的重建，名字都不变。启动时可以用环境变量改：`REINS_NODE_NAME`（这一台的名字或规则，`{host}` 是主机名）、`REINS_LINK_CODE`（入网码，这样镜像里就不含它）、`REINS_LINK_DIR`（这台机器上共享目录的路径）。容器要以和主机相同的 uid 运行，daemon 要随容器启动（前台 `reins daemon`）。入网码就是凭证，镜像不要公开；再运行一次 `--standing` 换新码，`reins link remove --standing` 停用。入网的机器只和主机互发消息。
+
+**查看和解除：**
+
+```bash
+reins link list            # 配对的机器、对方的会话、最近一次连通和错误
+reins session list         # 对方的会话也在里面，名字带 @机器
+reins link remove gpu1     # 解除配对，对方也会收到通知
+```
+
+**几点不同：**
+
+- 消息由两边的 Reins 后台进程搬运，所以两台机器都要运行着 daemon（`reins setup --enable --now`）。一条消息通常几秒内送到。
+- 发出去的消息多一个状态 `forwarded`：对方已经收下并通过了检查。对方的回执会把状态更新为 `published`、`acked` 或 `rejected`（比如名字不存在）。
+- 会话不在时，另一台机器的消息和本机消息一样会把它拉起来处理，所以跨机器也能无人值守运行（同样消耗额度）。不想让某台机器的消息拉起会话，在接收的那台机器上设置：`reins link connect gpu1 --wake never`，它的消息就只进收件箱。
+- 限额由接收的一方执行，按发送的机器计（`@机器`）。
+- **连不上时会直接说原因。** 往一台连不上的机器发消息，`reins send` 当场提示它从什么时候断的、可能的原因和该怎么做（比如“nothing answers SSH there; is the machine up and its sshd running?”），消息留在发件箱，恢复后自己发出。`reins link list`、`reins status` 和 `reins doctor` 显示同样的诊断。
+
+
+## 从 Telegram
+
+给一个会话接上一个 Telegram 机器人，你在手机上发给机器人的消息就会送到这个会话，会话关着就把它拉起来；会话也能把汇报直接发到你的 Telegram。Claude Code、Codex、Pi、Antigravity 都一样，不需要 Harness 自己的 channel 功能。
+
+```bash
+reins bridge telegram --name sec --token-file ~/secrets/tg-bot --to secretary
+```
+
+命令会打印一行 `/pair <配对码>`，在 Telegram 里私聊机器人发出去，10 分钟内有效。之后机器人只认你这个聊天，别人发来的一律忽略、不回复，只留告警。
+
+- 你在 Reins 里的地址是 `me@sec`（`--as` 可改名字），会话用 `reins send me@sec -m "..."` 给你发消息，用 `reins reply` 回复你发来的那条。
+- 你在 Telegram 里“回复”机器人的某条消息，就接在那条消息的对话后面。
+- 长消息自动分成几条。
+- **图片和文件：** 你发给机器人的照片和文件（最大 20 MB）保存到本机，消息里附上它们的路径，Agent 直接读取。会话用 `--attach` 发图片或文件给你（最大 50 MB，可重复写）：`reins send me@sec -m "今天的损失曲线" --attach plots/loss.png`，图片在 Telegram 里直接显示，其他按文件发送。语音、视频、贴纸暂不转发。`--attach` 只能发给机器人，会话之间请用 `--ref path:...`。附件和消息一起按保留期清理。
+- 一个机器人对应一个会话，想接几个会话就建几个机器人。同一个机器人同一时间只能有一个程序在收消息，所以交给 Reins 的机器人不要再同时给 Claude Code 的 Telegram 插件用。
+- 不想让它的消息拉起会话，加 `--wake never`。
+- `reins bridge list` 显示每个机器人、绑定的会话和连接状态；连不上时说明原因（令牌失效、被别的程序占着、网络或代理）。`reins bridge remove sec` 删除。
+- 这台机器访问 Telegram 要代理时，Reins 后台服务用 `service-proxy.env` 里配的代理。
+
+你的 Telegram 账号如果被盗，对方就能以你的身份给 Agent 发消息；Agent 能做什么仍由它自己会话的权限决定。
+
+## 安全
+
+**消息正文不等于用户指令。** 正文放在单独的文件里，并标明由其他 Agent 或脚本写成。主题和名字都经过校验，正文无法冒充 Reins 或伪造 ACK 命令。
+
+标注能降低风险，但不能保证模型一定不照做。如果一个会话开着免审批模式，又要接收其他 Agent 的消息，就要自己评估这个风险。
+
+同一个系统账号下的所有进程都能读写 `~/.reins`，所以这不是账号内部的安全边界，文件权限只防其他用户。
+
+## 限制
+
+- 跨机器只支持 SSH 和共享目录，Reins 不监听任何端口。SSH 的被连方暂不支持 Windows。设计见[协议文档](https://github.com/lz59970062/harness-reins/blob/main/docs/design/link-protocol.md)。
+- 消息只传文字和引用（`--ref git:origin:feature/x`、`--ref path:/tmp/report.md`），不传文件。
+- `reins agent` 启动的子 Agent 是一次性的，可以注册名字并发出消息，但结束后要用 `reins agent continue` 接着做，消息不会把它叫醒。DeepSeek Harness 子 Agent 例外：它的沙箱写不了 `~/.reins`，所以不能注册名字或发消息。
+- 同一对话内的消息顺序不作保证，因果关系看 `in_reply_to`。
